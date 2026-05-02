@@ -9,10 +9,10 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - endixium-%{PHASE}.endixium.com
+        - "%{HOST}"
       secretName: endixium-%{PHASE}-tls
   rules:
-    - host: endixium-%{PHASE}.endixium.com
+    - host: "%{HOST}"
       http:
         paths:
           - path: /

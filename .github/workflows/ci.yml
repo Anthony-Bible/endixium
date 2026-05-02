@@ -18,6 +18,7 @@ jobs:
     outputs:
       version: ${{ steps.vars.outputs.VERSION }}
       phase: ${{ steps.vars.outputs.PHASE }}
+      host: ${{ steps.vars.outputs.HOST }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,12 +29,15 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             PHASE_VAL="prod"
             VERSION_VAL="${GITHUB_REF#refs/tags/}"
+            HOST_VAL="endixium.com"
           else
             PHASE_VAL="dev"
             VERSION_VAL="$(git rev-parse --short HEAD)"
+            HOST_VAL="endixium-dev.endixium.com"
           fi
           echo "VERSION=${VERSION_VAL}" >> $GITHUB_OUTPUT
           echo "PHASE=${PHASE_VAL}" >> $GITHUB_OUTPUT
+          echo "HOST=${HOST_VAL}" >> $GITHUB_OUTPUT
 
   build_image:
     runs-on: ubuntu-24.04
@@ -72,6 +76,7 @@ jobs:
     env:
       VERSION: ${{ needs.determine_version.outputs.version }}
       PHASE: ${{ needs.determine_version.outputs.phase }}
+      HOST: ${{ needs.determine_version.outputs.host }}
       IMAGE_DIGEST: ${{ needs.build_image.outputs.image_digest }}
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +110,7 @@ jobs:
             sed -i \
               -e "s/%{VERSION}/${VERSION}/g" \
               -e "s/%{PHASE}/${PHASE}/g" \
+              -e "s/%{HOST}/${HOST}/g" \
               -e "s|%{IMAGE_SHA}|${IMAGE_DIGEST}|g" \
               combined.yaml
           fi
