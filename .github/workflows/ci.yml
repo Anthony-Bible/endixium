@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+
+jobs:
+  determine_version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.vars.outputs.VERSION }}
+      phase: ${{ steps.vars.outputs.PHASE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set version and phase
+        id: vars
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            PHASE_VAL="prod"
+            VERSION_VAL="${GITHUB_REF#refs/tags/}"
+          else
+            PHASE_VAL="dev"
+            VERSION_VAL="$(git rev-parse --short HEAD)"
+          fi
+          echo "VERSION=${VERSION_VAL}" >> $GITHUB_OUTPUT
+          echo "PHASE=${PHASE_VAL}" >> $GITHUB_OUTPUT
+
+  build_image:
+    runs-on: ubuntu-24.04
+    needs: [determine_version]
+    outputs:
+      image_digest: ${{ steps.build-and-push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.determine_version.outputs.version }}
+      PHASE: ${{ needs.determine_version.outputs.phase }}
+    steps:
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.PUSH_SECRET }}
+      - uses: actions/checkout@v4
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        id: build-and-push
+        env:
+          SOURCE_DATE_EPOCH: 0
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/anthony-bible/endixium-${{ env.PHASE }}:${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  render_and_deploy:
+    runs-on: ubuntu-24.04
+    needs: [determine_version, build_image]
+    env:
+      VERSION: ${{ needs.determine_version.outputs.version }}
+      PHASE: ${{ needs.determine_version.outputs.phase }}
+      IMAGE_DIGEST: ${{ needs.build_image.outputs.image_digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render manifests
+        run: |
+          mkdir -p build
+          git clone https://github.com/Anthony-Bible/endixium-deploy.git ./build
+          echo "rendering k8s manifests"
+
+          rm -f combined.yaml
+          touch combined.yaml
+          first_file=true
+          if ls k8s/*.yaml 1> /dev/null 2>&1; then
+            for f in k8s/*.yaml; do
+              if [ "$first_file" = true ]; then
+                first_file=false
+              else
+                echo "---" >> combined.yaml
+              fi
+              cat "$f" >> combined.yaml
+            done
+          else
+            echo "No YAML files found in k8s/."
+          fi
+
+          if [ -s combined.yaml ] || grep -q -e "%{VERSION}" -e "%{PHASE}" combined.yaml; then
+            sed -i \
+              -e "s/%{VERSION}/${VERSION}/g" \
+              -e "s/%{PHASE}/${PHASE}/g" \
+              -e "s|%{IMAGE_SHA}|${IMAGE_DIGEST}|g" \
+              combined.yaml
+          fi
+
+          if [[ "${GITHUB_REF_TYPE}" =~ "tag" ]]; then
+            mkdir -p ./build/prod
+            cp combined.yaml ./build/prod/endixium.yaml
+          else
+            mkdir -p ./build/dev
+            cp combined.yaml ./build/dev/endixium.yaml
+          fi
+
+          cd ./build
+          git config --local user.email "cd@endixium.com"
+          git config --local user.name "github-actions[bot]"
+          git add .
+          git commit -m "Update manifests for ${PHASE} ${VERSION}" -a || echo "No changes to commit in deployment repo."
+
+      - name: Push changes to deploy repo
+        uses: ad-m/github-push-action@master
+        if: |
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) && needs.determine_version.outputs.phase != ''
+        with:
+          github_token: ${{ secrets.PUSH_SECRET }}
+          repository: "Anthony-Bible/endixium-deploy"
+          directory: ./build
+          force: false
+          branch: main
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            ./build/${{ env.PHASE }}/endixium.yaml

@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: endixium
+  namespace: endixium-%{PHASE}
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - endixium-%{PHASE}.endixium.com
+      secretName: endixium-%{PHASE}-tls
+  rules:
+    - host: endixium-%{PHASE}.endixium.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: endixium
+                port:
+                  number: 80
